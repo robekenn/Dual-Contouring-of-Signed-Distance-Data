@@ -109,6 +109,30 @@ def initialize_dual(samples, origin, spacing):
     )
 
 
+def dual_contouring_vertices(dual, svd_threshold=0.1):
+    """Place each cell vertex at its QEF minimizer, as in Ju et al. [2002].
+
+    Uses the estimated Hermite data from initialize_dual. The initial vertex
+    is the mass point, and singular values below svd_threshold times the
+    largest are truncated so flat and edge cells stay near it.
+    """
+    crossings_by_cell = {cell: [] for cell in dual.cells}
+    for crossing in dual.crossings:
+        for cell in crossing.cells:
+            crossings_by_cell[cell].append(crossing)
+
+    vertices = np.empty_like(dual.vertices)
+    for i, (cell, mass_point) in enumerate(zip(dual.cells, dual.vertices)):
+        normals = np.array([c.normal for c in crossings_by_cell[cell]])
+        points = np.array([c.point for c in crossings_by_cell[cell]])
+        offsets = np.einsum("ij,ij->i", normals, points - mass_point)
+        u, s, vt = np.linalg.svd(normals, full_matrices=False)
+        kept = s > svd_threshold * s[0]
+        inverse = np.divide(1, s, out=np.zeros_like(s), where=kept)
+        vertices[i] = mass_point + vt.T @ (inverse * (u.T @ offsets))
+    return vertices
+
+
 def triangulate(quads):
     return np.concatenate((quads[:, (0, 1, 2)], quads[:, (0, 2, 3)]))
 
@@ -151,7 +175,8 @@ def main():
     parser.add_argument("--shape", choices=("sphere", "box"), default="sphere")
     parser.add_argument("--resolution", type=int, default=32, help="grid cells per axis")
     parser.add_argument("--output", type=Path, default=Path("output"))
-    parser.add_argument("--compare", action="store_true", help="also export Marching Cubes")
+    parser.add_argument("--compare", action="store_true",
+                        help="also export classic Dual Contouring and Marching Cubes")
     args = parser.parse_args()
     if args.resolution < 4:
         parser.error("--resolution must be at least 4")
@@ -169,6 +194,8 @@ def main():
     report_mesh(args.output / f"{args.shape}-dual-initial.obj", dual.vertices, triangles, args.shape)
 
     if args.compare:
+        report_mesh(args.output / f"{args.shape}-dual-contouring.obj",
+                    dual_contouring_vertices(dual), triangles, args.shape)
         vertices, faces, _, _ = marching_cubes(
             samples, level=0, spacing=(spacing,) * 3,
             gradient_direction="descent", allow_degenerate=False,
