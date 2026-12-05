@@ -12,9 +12,10 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python contour.py --shape sphere --resolution 32 --compare
 python contour.py --shape box --resolution 32 --compare
+python -m unittest
 ```
 
-On Windows PowerShell, create the environment with `py -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Run the same install and demo commands afterward.
+On Windows PowerShell, create the environment with `py -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Run the same install, demo, and test commands afterward.
 
 Open the OBJ files in `output/` in Blender or MeshLab. Compare wireframes at the same resolution and view angle. Try 16, 32, and 64 cells per axis. The CLI prints vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. The centroid residual is a quick surface check and samples each triangle once. For a report comparing different triangulations, add a shared area-weighted sampling protocol.
 
@@ -24,6 +25,8 @@ Open the OBJ files in `output/` in Blender or MeshLab. Compare wireframes at the
 2. Find grid edges where the inside/outside classification changes. Linearly interpolate a crossing point and estimate its normal from the trilinear gradients of the four incident cells.
 3. Place one vertex in each active cell at the mean of its edge crossings. Connect the four cell vertices around each crossing edge into an outward-wound quad and split each quad into two triangles.
 4. When requested, run two baselines on the same samples. Classic Dual Contouring [Ju et al. 2002] moves each vertex to the minimizer of its cell's quadratic error function, built from the estimated edge points and normals. This is the paper's "[Ju et al. 2002] (estimated Hermite data)" baseline. Marching Cubes comes from scikit-image.
+
+5. Provide the mesh geometry for refinement (milestone 1). `closest_points_on_triangles` returns closest points with barycentric weights. `closest_points_on_mesh` finds each point's nearest triangle on the global mesh, using a KD-tree to skip triangles that cannot be nearest. `face_intersections` finds where each quad side crosses the face its two cells share. `local_meshes` builds each cell's triangle fan from those points, the edge points, and the cell vertex. `test_contour.py` covers these functions.
 
 The dual mesh is the initialization from Section 3.1. `initialize_dual` consumes the sampled values, origin, and uniform spacing. It also returns the per-edge points, normals, incident cells, and cell-to-vertex order needed for refinement. The analytic SDF is used by the demo to generate samples and to score exported meshes.
 
