@@ -133,6 +133,115 @@ def dual_contouring_vertices(dual, svd_threshold=0.1):
     return vertices
 
 
+def closest_points_on_triangles(points, a, b, c):
+    """Return closest points on triangles abc and their barycentric weights.
+
+    Arguments broadcast over leading axes. The weights multiply a, b, c in that
+    order. Degenerate triangles fall back to their edges.
+    """
+    points, a, b, c = np.broadcast_arrays(points, a, b, c)
+    ab, ac, ap = b - a, c - a, points - a
+    d00 = np.einsum("...i,...i", ab, ab)
+    d01 = np.einsum("...i,...i", ab, ac)
+    d11 = np.einsum("...i,...i", ac, ac)
+    d20 = np.einsum("...i,...i", ap, ab)
+    d21 = np.einsum("...i,...i", ap, ac)
+    area = d00 * d11 - d01 * d01  # Squared parallelogram area.
+    valid = area > 1e-12 * d00 * d11
+    v = np.divide(d11 * d20 - d01 * d21, area, out=np.full_like(area, -1), where=valid)
+    w = np.divide(d00 * d21 - d01 * d20, area, out=np.full_like(area, -1), where=valid)
+    weights = np.stack((1 - v - w, v, w), axis=-1)
+    inside = np.all(weights >= 0, axis=-1)
+
+    # Outside the face, the closest point is on one of the three edges.
+    corners = np.stack((a, b, c), axis=-2)
+    best_distance = np.full(area.shape, np.inf)
+    for start in range(3):
+        end = (start + 1) % 3
+        p, q = corners[..., start, :], corners[..., end, :]
+        pq = q - p
+        length = np.einsum("...i,...i", pq, pq)
+        t = np.divide(np.einsum("...i,...i", points - p, pq), length,
+                      out=np.zeros_like(length), where=length > 0)
+        t = np.clip(t, 0, 1)
+        distance = np.linalg.norm(p + t[..., None] * pq - points, axis=-1)
+        closer = ~inside & (distance < best_distance)
+        best_distance = np.where(closer, distance, best_distance)
+        edge_weights = np.zeros_like(weights)
+        edge_weights[..., start] = 1 - t
+        edge_weights[..., end] = t
+        weights = np.where(closer[..., None], edge_weights, weights)
+
+    closest = np.einsum("...i,...ij", weights, corners)
+    return closest, weights
+
+
+def closest_points_on_mesh(points, vertices, triangles):
+    """Return closest points, triangle indices, and barycentric weights.
+
+    The nearest mesh vertex bounds each point's distance to the mesh, so only
+    triangles whose bounding spheres reach within that bound are tested.
+    """
+    from scipy.spatial import cKDTree
+
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    corners = vertices[triangles]
+    centers = corners.mean(axis=1)
+    radius = np.linalg.norm(corners - centers[:, None], axis=-1).max()
+    bound, _ = cKDTree(vertices).query(points)
+    candidates = cKDTree(centers).query_ball_point(points, bound + radius * (1 + 1e-9))
+    point_ids = np.repeat(np.arange(len(points)), [len(c) for c in candidates])
+    triangle_ids = np.concatenate(candidates).astype(int)
+
+    closest, weights = closest_points_on_triangles(
+        points[point_ids], *corners[triangle_ids].transpose(1, 0, 2))
+    distances = np.linalg.norm(closest - points[point_ids], axis=-1)
+    order = np.lexsort((distances, point_ids))
+    _, first = np.unique(point_ids[order], return_index=True)
+    best = order[first]
+    return closest[best], triangle_ids[best], weights[best]
+
+
+def face_intersections(dual, vertices):
+    """Return where each quad side crosses the face its two cells share.
+
+    Entry [i, j] belongs to the side from quads[i, j] to quads[i, j + 1]. Each
+    side is solved from its lower vertex index, so quads sharing a side get the
+    same point. Sides that miss their face are clamped to the nearer endpoint.
+    """
+    quads = dual.quads
+    cells = np.array(dual.cells)[quads]
+    axes = np.argmax(np.abs(np.roll(cells, -1, axis=1) - cells), axis=-1)[..., None]
+    # Each initial edge point lies on its grid edge, which all four faces contain.
+    edge_points = np.array([crossing.point for crossing in dual.crossings])
+    planes = np.take_along_axis(edge_points[:, None], axes, axis=2)[..., 0]
+
+    neighbors = np.roll(quads, -1, axis=1)
+    start = vertices[np.minimum(quads, neighbors)]
+    end = vertices[np.maximum(quads, neighbors)]
+    start_axis = np.take_along_axis(start, axes, axis=2)[..., 0]
+    span = np.take_along_axis(end, axes, axis=2)[..., 0] - start_axis
+    s = np.divide(planes - start_axis, span, out=np.full_like(span, 0.5), where=span != 0)
+    return start + np.clip(s, 0, 1)[..., None] * (end - start)
+
+
+def local_meshes(dual, vertices, hermite_points):
+    """Return each cell's local triangle fan (Section 3.2, Figure 8).
+
+    Item i lists the fixed corners of cell i's triangles, shape (n, 2, 3). Each
+    triangle is (vertices[i], corner 0, corner 1), so only the cell vertex moves.
+    Each quad gives its four cells one quarter: x_j, p_j, h, p_(j-1).
+    """
+    p = face_intersections(dual, vertices)
+    h = np.broadcast_to(np.asarray(hermite_points)[:, None], p.shape)
+    triangles = np.stack((np.stack((p, h), axis=2),
+                          np.stack((h, np.roll(p, 1, axis=1)), axis=2)), axis=2)
+    owners = np.repeat(dual.quads.ravel(), 2)
+    order = np.argsort(owners, kind="stable")
+    counts = np.bincount(owners, minlength=len(vertices))
+    return np.split(triangles.reshape(-1, 2, 3)[order], np.cumsum(counts)[:-1])
+
+
 def triangulate(quads):
     return np.concatenate((quads[:, (0, 1, 2)], quads[:, (0, 2, 3)]))
 
