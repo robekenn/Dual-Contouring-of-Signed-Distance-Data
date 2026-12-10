@@ -17,7 +17,7 @@ python -m unittest
 
 On Windows PowerShell, create the environment with `py -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Run the same install, demo, and test commands afterward.
 
-Open the OBJ files in `output/` in Blender or MeshLab. Compare wireframes at the same resolution and view angle. Try 16, 32, and 64 cells per axis. The CLI prints vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. The centroid residual is a quick surface check and samples each triangle once. For a report comparing different triangulations, add a shared area-weighted sampling protocol.
+Open the OBJ files in `output/` with the [mesh viewer](#milestone-4--pyvista-mesh-viewer), Blender, or MeshLab. Compare wireframes at the same resolution and view angle. Try 16, 32, and 64 cells per axis. The CLI prints vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. The centroid residual is a quick surface check and samples each triangle once. For a report comparing different triangulations, add a shared area-weighted sampling protocol.
 
 ## Reconstruction pipeline
 
@@ -65,12 +65,17 @@ The commands above gave these mean absolute SDF values at triangle centroids:
 
 Both refined meshes had two faces per edge, and no triangles pointed inward on these two runs. The classic Dual Contouring box still had four inward-facing triangles. Resolution 8 is a coarse smoke test, so even correctly oriented meshes show visible facets.
 
-## Milestone 4 — PyVista mesh viewer (planned)
+## Milestone 4 — PyVista mesh viewer
 
-Add a desktop window with a clickable list of the generated OBJ files and an interactive 3D viewport using [PyVista](https://docs.pyvista.org/) and [PyVistaQt](https://github.com/pyvista/pyvistaqt). Start in `output/` by default and accept a different directory for runs that used `--output`.
+The desktop viewer uses [PyVista](https://docs.pyvista.org/) and [PyVistaQt](https://github.com/pyvista/pyvistaqt). Install its optional dependencies in the same virtual environment you use for reconstruction.
 
-- List the OBJ filenames found in the selected folder. Clicking a filename loads that mesh and replaces the current one in the viewport.
-- Support rotating, panning, zooming, and resetting the camera. Add a wireframe toggle so users can inspect the triangles.
-- Show an empty-folder message when there are no OBJ files and identify any file that fails to load. Keep the viewer dependencies optional for the reconstruction CLI.
+```sh
+python -m pip install -r requirements-viewer.txt
+python viewer.py
+```
 
-To verify the viewer, generate the sphere and box comparisons, open the output folder in the viewer, and click through the initializer, refined mesh, and both baselines. Check that each selection loads the matching mesh and that camera controls work after switching files.
+The window opens `output/` by default. Pass a different directory with `python viewer.py path/to/results`, or click **Open folder** in the window. Click **Refresh** after generating new OBJ files.
+
+Click any OBJ filename in the sidebar to display that mesh. Drag with the left mouse button to rotate, Shift-drag to pan, and scroll to zoom. Turn on **Compare meshes** and click additional filenames to display up to four OBJ files together. Click a selected filename again to close its view. Each view has its own camera. **Wireframe** and **Reset cameras** apply to all open views. The status bar shows the file name and mesh size or explains why a file could not be loaded.
+
+To try the viewer with all four methods, run the two milestone 3 commands before launching it. The reconstruction CLI only needs `requirements.txt`.
