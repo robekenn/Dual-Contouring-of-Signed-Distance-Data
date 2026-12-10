@@ -76,6 +76,6 @@ python viewer.py
 
 The window opens `output/` by default. Pass a different directory with `python viewer.py path/to/results`, or click **Open folder** in the window. Click **Refresh** after generating new OBJ files.
 
-Click any OBJ filename in the sidebar to display that mesh. Drag with the left mouse button to rotate, Shift-drag to pan, and scroll to zoom. Use **Wireframe** to inspect the triangles and **Reset camera** to return to a fitted isometric view. The status bar shows the file name and mesh size or explains why a file could not be loaded.
+Click any OBJ filename in the sidebar to display that mesh. Drag with the left mouse button to rotate, Shift-drag to pan, and scroll to zoom. Turn on **Compare meshes** and click additional filenames to display up to four OBJ files together. Click a selected filename again to close its view. Each view has its own camera. **Wireframe** and **Reset cameras** apply to all open views. The status bar shows the file name and mesh size or explains why a file could not be loaded.
 
 To try the viewer with all four methods, run the two milestone 3 commands before launching it. The reconstruction CLI only needs `requirements.txt`.
