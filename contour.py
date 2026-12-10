@@ -242,6 +242,133 @@ def local_meshes(dual, vertices, hermite_points):
     return np.split(triangles.reshape(-1, 2, 3)[order], np.cumsum(counts)[:-1])
 
 
+def assign_samples(dual, vertices, points, values, origin, spacing):
+    """Return the vertex index of the cell each sample is assigned to (Section 3.2).
+
+    A sample goes to the grid cell containing its closest point on the global
+    mesh. It is skipped, with index -1, when that cell has no vertex or the
+    closest point is farther than the cell diagonal plus the sample's |s|.
+    """
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    closest, _, _ = closest_points_on_mesh(points, vertices, triangulate(dual.quads))
+    vertex_ids = {cell: i for i, cell in enumerate(dual.cells)}
+    cells = np.floor((closest - origin) / spacing).astype(int)
+    owners = np.array([vertex_ids.get(tuple(cell), -1) for cell in cells.tolist()], dtype=int)
+    far = np.linalg.norm(closest - points, axis=-1) > np.sqrt(3) * spacing + np.abs(values)
+    owners[far] = -1
+    return owners
+
+
+def distance_rows(vertex, corners, points, values):
+    """Return one cell's linearized distance energy as rows and offsets (Eq. 9).
+
+    Corners are the cell's local mesh from local_meshes. Each sample u gives
+    the row alpha d and offset (q - beta corner 0 - gamma corner 1) . d, where
+    t is u's closest point on the mesh with weights (alpha, beta, gamma), q is
+    the closest point to t on the sphere of radius |s| around u, and d points
+    from u toward t. When alpha is 0, the row uses (1, 0, 0) so the vertex can
+    still move toward the sphere (Appendix C). Samples on the mesh have no d
+    and give zero rows.
+    """
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    closest, weights = closest_points_on_triangles(
+        points[:, None], vertex, corners[None, :, 0], corners[None, :, 1])
+    distances = np.linalg.norm(closest - points[:, None], axis=-1)
+    samples = np.arange(len(points))
+    nearest = np.argmin(distances, axis=1)
+    t, weights = closest[samples, nearest], weights[samples, nearest]
+    distance = distances[samples, nearest][:, None]
+
+    d = np.divide(t - points, distance, out=np.zeros_like(t), where=distance > 0)
+    q = points + np.abs(values)[:, None] * d
+    weights[weights[:, 0] == 0] = (1, 0, 0)
+    fixed = np.einsum("ik,ikj->ij", weights[:, 1:], corners[nearest])
+    return weights[:, :1] * d, np.einsum("ij,ij->i", q - fixed, d)
+
+
+def solve_vertex(previous, rows, offsets, hermite_points, hermite_normals,
+                 hermite_weight=0.02, mu=0.1, svd_threshold=0.01):
+    """Return the minimizer of one cell's quadratic objective (Eq. 12, Appendix C).
+
+    Stacks the Hermite planes scaled by hermite_weight, the distance rows, and
+    sqrt(mu) times the step from previous. As in Ju et al. [2002], the solve is
+    taken relative to previous, and singular values below svd_threshold are
+    dropped so unconstrained directions keep the previous position.
+    """
+    normals = np.asarray(hermite_normals, dtype=float)
+    matrix = np.vstack((hermite_weight * normals, rows, np.sqrt(mu) * np.eye(3)))
+    target = np.concatenate((
+        hermite_weight * np.einsum("ij,ij->i", normals, hermite_points),
+        offsets, np.sqrt(mu) * previous))
+    u, s, vt = np.linalg.svd(matrix, full_matrices=False)
+    inverse = np.divide(1, s, out=np.zeros_like(s), where=s > svd_threshold)
+    return previous + vt.T @ (inverse * (u.T @ (target - matrix @ previous)))
+
+
+def fit_cell(vertex, corners, hermite_points, hermite_normals, points, values,
+             hermite_weight=0.02, mu=0.1, svd_threshold=0.01,
+             max_iterations=100, tolerance=1e-6):
+    """Run the inner loop for one cell (Section 3.3, Algorithm 1 lines 17-23).
+
+    Relinearizes the distance energy at each new vertex and solves again until
+    a step is at most tolerance or max_iterations is reached. The fan's fixed
+    corners stay put, and the vertex is not clamped to its cell. Returns the
+    vertex and the number of solves.
+    """
+    for iteration in range(1, max_iterations + 1):
+        rows, offsets = distance_rows(vertex, corners, points, values)
+        previous, vertex = vertex, solve_vertex(
+            vertex, rows, offsets, hermite_points, hermite_normals,
+            hermite_weight, mu, svd_threshold)
+        if np.linalg.norm(vertex - previous) <= tolerance:
+            break
+    return vertex, iteration
+
+
+def group_by(owners, count):
+    """Split item indices into one ascending list per owner; owners of -1 are dropped."""
+    order = np.argsort(owners, kind="stable")
+    order = order[owners[order] >= 0]
+    return np.split(order, np.cumsum(np.bincount(owners[order], minlength=count))[:-1])
+
+
+def fit_vertices(dual, vertices, hermite_points, hermite_normals, points, values, origin,
+                 spacing, hermite_weight=0.02, mu=0.1, svd_threshold=0.01,
+                 max_iterations=100, tolerance=1e-6):
+    """Fit every cell vertex for one outer iteration (Algorithm 1 lines 9-23).
+
+    Hermite points and normals are per quad, in quad order. Samples are
+    assigned on the current global mesh, and each cell then runs fit_cell on
+    its local mesh, its edges' Hermite data, and its assigned samples. Returns
+    the new vertices and each cell's number of inner iterations.
+    """
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    values = np.asarray(values, dtype=float).ravel()
+    hermite_points = np.asarray(hermite_points, dtype=float)
+    hermite_normals = np.asarray(hermite_normals, dtype=float)
+    samples = group_by(assign_samples(dual, vertices, points, values, origin, spacing),
+                       len(vertices))
+    edges = group_by(dual.quads.ravel(), len(vertices))
+    fans = local_meshes(dual, vertices, hermite_points)
+
+    fitted = np.empty_like(vertices)
+    iterations = np.empty(len(vertices), dtype=int)
+    for i, vertex in enumerate(vertices):
+        quads = edges[i] // 4
+        fitted[i], iterations[i] = fit_cell(
+            vertex, fans[i], hermite_points[quads], hermite_normals[quads],
+            points[samples[i]], values[samples[i]], hermite_weight, mu, svd_threshold,
+            max_iterations, tolerance)
+    return fitted, iterations
+
+
+def count_escaped(dual, vertices, origin, spacing):
+    """Count vertices outside their own cell, which refinement allows (Figure 15)."""
+    low = origin + spacing * np.array(dual.cells)
+    outside = (vertices < low) | (vertices > low + spacing)
+    return int(np.count_nonzero(np.any(outside, axis=1)))
+
+
 def triangulate(quads):
     return np.concatenate((quads[:, (0, 1, 2)], quads[:, (0, 2, 3)]))
 
