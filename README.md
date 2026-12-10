@@ -2,7 +2,7 @@
 
 CS 450 Group 14 project based on Carrera et al., [Dual Contouring of Signed Distance Data](https://doi.org/10.1145/3799902.3811116) (SIGGRAPH 2026). The [authors' project page](https://gatc.cs.columbia.edu/projects/dual-contouring-of-signed-distance-data.html) has an open PDF and the reference implementation.
 
-## Run the starter
+## Run the project
 
 Use Python 3.10 or newer. These commands work from the repository root on macOS or Linux.
 
@@ -19,7 +19,7 @@ On Windows PowerShell, create the environment with `py -m venv .venv` and activa
 
 Open the OBJ files in `output/` in Blender or MeshLab. Compare wireframes at the same resolution and view angle. Try 16, 32, and 64 cells per axis. The CLI prints vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. The centroid residual is a quick surface check and samples each triangle once. For a report comparing different triangulations, add a shared area-weighted sampling protocol.
 
-## What the starter implements
+## Reconstruction pipeline
 
 1. Sample the sphere or rotated box on a regular grid. Store one signed distance per grid node.
 2. Find grid edges where the inside/outside classification changes. Linearly interpolate a crossing point and estimate its normal from the trilinear gradients of the four incident cells.
@@ -32,18 +32,45 @@ Open the OBJ files in `output/` in Blender or MeshLab. Compare wireframes at the
    - Singular values below 0.01 are dropped as an absolute threshold, as in the Gpytoolbox docs.
    - The inner loop stops when a step is at most `tolerance`, which defaults to 1e-6 world units.
 
-   On the sphere, one pass cuts the mean vertex error by about 40% at resolutions 8 and 16. On the rotated box at resolution 8, one pass makes it worse. Cells next to the box's edges start well inside it and pull the global mesh inward. Samples then reach cells whose local fans don't cover their closest point, and the α = 0 fallback moves those vertices off the faces. The outer loop's Hermite updates (milestone 3) are meant to correct this. One pass takes about 3 s at resolution 8 and 8 to 30 s at resolution 16, so 100 outer iterations will need the cells batched.
+   In the milestone 2 checks, one pass on the sphere cuts the mean vertex error by about 40% at resolutions 8 and 16. On the rotated box at resolution 8, one pass makes it worse. Cells next to the box's edges start well inside it and pull the global mesh inward. Samples then reach cells whose local fans don't cover their closest point, and the α = 0 fallback moves those vertices off the faces. Additional passes with updated Hermite data can improve that fit. Runtime grows quickly with resolution and pass count.
 
 The dual mesh is the initialization from Section 3.1. `initialize_dual` consumes the sampled values, origin, and uniform spacing. It also returns the per-edge points, normals, incident cells, and cell-to-vertex order needed for refinement. The analytic SDF is used by the demo to generate samples and to score exported meshes.
 
-## Next milestones
+## Milestone 3 — Outer refinement and comparison
 
-| Workstream | Deliverable | First check |
-| --- | --- | --- |
-| Mesh geometry | Add closest-point-on-triangle queries with barycentric coordinates. Build each cell's local mesh from the global mesh's face intersections: join each face intersection point, its associated Hermite point, and the cell vertex into a triangle (Section 3.2, Figure 8). | Recover known closest points on a triangle's face, edges, and vertices. |
-| Local fitting | Assign SDF samples to cells by the closest point on the current mesh. Skip a sample when that point is farther than the cell diagonal plus the sample's absolute distance. Linearize the distance energy along the direction to each sphere's center (Equation 9) and minimize it with the Hermite term and a regularizer on the step from the previous position (Equation 11). Repeat as an inner loop that recomputes closest points on the local mesh until the step falls below a tolerance (Section 3.3, Appendix C). | For a fixed linearization, the solved update reduces its quadratic objective. Vertices may leave their cells, which helps recover sharp features (Figure 15), so do not clamp them. Count how often they escape. |
-| Outer loop and evaluation | Fit a plane to the four incident cell vertices of each edge with PCA. Move the edge point and normal toward the fitted values by the update weight instead of replacing them (Equation 7), then repeat. Compare the initializer, refined mesh, classic Dual Contouring, and Marching Cubes. | First compare sphere surface error. Use the rotated box to inspect sharp corners and edges at matched grid resolutions. |
+The outer loop runs the local fit on the current mesh, then fits a PCA plane to the four dual vertices around each sign-changing grid edge. It updates the estimated edge crossing and normal before the next pass. This implementation follows the [Gpytoolbox reference update](https://github.com/sgsellan/gpytoolbox/blob/main/src/cpp/dual_contouring_of_signed_distance_data/hermite_update.cpp) by blending the previous and fitted normals with a weight of 0.2 and updating a crossing point only when the plane intersects its grid edge segment. If the fit has no unique plane, the crossing and normal stay unchanged. Dual vertices can move outside their original cells, and the export keeps the initializer's connectivity.
 
-Algorithm 1 in the appendix connects these workstreams. Start with a small grid while implementing the closest-point queries so the team can inspect individual cells and iterations.
+```sh
+python contour.py --shape sphere --resolution 8 --refine 4 --compare
+python contour.py --shape box --resolution 8 --refine 4 --compare
+```
 
-Use the paper's defaults unless a study varies them: Hermite energy weight 0.02, regularization weight 0.1, update weight 0.2 for both edge points and normals, and at most 100 outer and 100 inner iterations. Results are most sensitive to the Hermite weight; large values cause spikes (Figure 20). Solve each cell's 3×3 system with the truncated-SVD approach of Ju et al. [2002] (their Section 2.3). The reference implementation in Gpytoolbox drops singular values below 0.01. When a closest point has zero barycentric weight on the cell vertex, set that weight to 1 so the vertex can still move toward the sphere (Appendix C).
+`--refine` takes the number of outer passes. Start with a small grid and a few passes. With `--compare`, each command exports four meshes to `output/`:
+
+| OBJ filename | Method |
+| --- | --- |
+| `<shape>-dual-initial.obj` | Cell vertices averaged from edge crossings |
+| `<shape>-dual-refined.obj` | Cell vertices after the requested fitting passes |
+| `<shape>-dual-contouring.obj` | Classic Dual Contouring with estimated Hermite data |
+| `<shape>-marching-cubes.obj` | scikit-image Marching Cubes |
+
+The CLI reports the same errors and edge counts for each export, plus the number of refined vertices that left their original cells. Compare the sphere for surface accuracy and the rotated box for sharp edges and corners.
+
+The commands above gave these mean absolute SDF values at triangle centroids:
+
+| Shape | Initial | Refined | Classic Dual Contouring | Marching Cubes |
+| --- | ---: | ---: | ---: | ---: |
+| Sphere | 0.03883 | 0.00770 | 0.00263 | 0.02099 |
+| Rotated box | 0.02653 | 0.00580 | 0.01184 | 0.01545 |
+
+Both refined meshes had two faces per edge, but some triangle normals pointed inward on each shape. Inspect the meshes as well as the centroid error when judging the result.
+
+## Milestone 4 — PyVista mesh viewer (planned)
+
+Add a desktop window with a clickable list of the generated OBJ files and an interactive 3D viewport using [PyVista](https://docs.pyvista.org/) and [PyVistaQt](https://github.com/pyvista/pyvistaqt). Start in `output/` by default and accept a different directory for runs that used `--output`.
+
+- List the OBJ filenames found in the selected folder. Clicking a filename loads that mesh and replaces the current one in the viewport.
+- Support rotating, panning, zooming, and resetting the camera. Add a wireframe toggle so users can inspect the triangles.
+- Show an empty-folder message when there are no OBJ files and identify any file that fails to load. Keep the viewer dependencies optional for the reconstruction CLI.
+
+To verify the viewer, generate the sphere and box comparisons, open the output folder in the viewer, and click through the initializer, refined mesh, and both baselines. Check that each selection loads the matching mesh and that camera controls work after switching files.
