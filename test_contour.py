@@ -1,10 +1,12 @@
-"""Tests for the refinement's mesh geometry (milestone 1) and local fitting (milestone 2)."""
+"""Tests for mesh geometry, local fitting, and outer refinement."""
 
 import unittest
 
 import numpy as np
 
 from contour import (
+    Crossing,
+    Initialization,
     analytic_sdf,
     assign_samples,
     closest_points_on_mesh,
@@ -16,9 +18,13 @@ from contour import (
     fit_cell,
     fit_vertices,
     initialize_dual,
+    limit_vertex_steps,
     local_meshes,
+    refine_dual,
     solve_vertex,
+    triangle_area_vectors,
     triangulate,
+    update_hermite,
 )
 
 A = np.array([0.0, 0.0, 0.0])
@@ -529,6 +535,85 @@ class CountEscapedTest(unittest.TestCase):
         moved = dual.vertices.copy()
         moved[3, 1] += 0.25
         self.assertEqual(count_escaped(dual, moved, np.full(3, -1.0), 0.25), 1)
+
+
+class HermiteUpdateTest(unittest.TestCase):
+    def setUp(self):
+        self.origin = np.array([2., 3., 4.])
+        self.points = np.array([[3.25, 4., 5.]])
+        self.normals = np.array([[1., 0., 0.]])
+        self.dual = Initialization(
+            np.empty((4, 3)), np.array([[0, 1, 2, 3]]), (),
+            [Crossing((1, 1, 1), 0, self.points[0], self.normals[0], (), True)],
+        )
+
+    def test_blends_crossing_and_oriented_normal_toward_plane(self):
+        vertices = np.array([[3.5, 3.5, 4.5], [4, 4.5, 4.5],
+                             [4, 4.5, 5.5], [3.5, 3.5, 5.5]])
+        points, normals = update_hermite(
+            self.dual, vertices, self.points, self.normals, self.origin, 1, 0.2,
+        )
+        np.testing.assert_allclose(points, [[3.35, 4, 5]])
+        plane_normal = np.array([2., -1., 0.]) / np.sqrt(5)
+        blended = 0.8 * self.normals[0] + 0.2 * plane_normal
+        np.testing.assert_allclose(normals, [blended / np.linalg.norm(blended)], atol=1e-12)
+
+    def test_crossing_stays_put_when_plane_misses_grid_edge(self):
+        vertices = np.array([[5., 3.5, 4.5], [5., 4.5, 4.5],
+                             [5., 4.5, 5.5], [5., 3.5, 5.5]])
+        points, normals = update_hermite(
+            self.dual, vertices, self.points, self.normals, self.origin, 1, 0.2,
+        )
+        np.testing.assert_array_equal(points, self.points)
+        np.testing.assert_array_equal(normals, self.normals)
+
+    def test_collapsed_quad_keeps_hermite_data(self):
+        points, normals = update_hermite(
+            self.dual, np.zeros((4, 3)), self.points, self.normals, self.origin, 1, 0.2,
+        )
+        np.testing.assert_array_equal(points, self.points)
+        np.testing.assert_array_equal(normals, self.normals)
+
+
+class VertexStepTest(unittest.TestCase):
+    def test_dampens_flipped_triangle_and_keeps_unaffected_moves(self):
+        original = np.array([A, B, C, A + 2, B + 2, C + 2])
+        faces = np.array([[0, 1, 2], [3, 4, 5]])
+        areas = triangle_area_vectors(original, faces)
+        proposed = original.copy()
+        proposed[2, 1] = -1
+        proposed[3:, 2] += 1
+
+        result = limit_vertex_steps(original, proposed, faces, areas)
+        np.testing.assert_allclose(result[2], [0, 0.5, 0])
+        np.testing.assert_array_equal(result[3:], proposed[3:])
+
+
+class OuterRefinementTest(unittest.TestCase):
+    def test_second_pass_uses_updated_crossings_and_normals(self):
+        grid, dual = sample_shape("sphere", 4)
+        origin, spacing = grid[0, 0, 0], 0.5
+        values = analytic_sdf(grid, "sphere")
+        before = dual.vertices.copy()
+        points, normals = hermite_points(dual), hermite_normals(dual)
+        first, _ = fit_vertices(dual, before, points, normals, grid, values, origin, spacing)
+        triangles = triangulate(dual.quads)
+        areas = triangle_area_vectors(before, triangles)
+        first = limit_vertex_steps(before, first, triangles, areas)
+        updated_points, updated_normals = update_hermite(
+            dual, first, points, normals, origin, spacing, 0.2,
+        )
+        expected, _ = fit_vertices(
+            dual, first, updated_points, updated_normals, grid, values, origin, spacing,
+        )
+        expected = limit_vertex_steps(first, expected, triangles, areas)
+        actual = refine_dual(dual, values, origin, spacing, outer_iterations=2)
+
+        np.testing.assert_allclose(actual, expected, atol=1e-12)
+        self.assertFalse(np.allclose(actual, first))
+        np.testing.assert_array_equal(dual.vertices, before)
+        np.testing.assert_array_equal(hermite_points(dual), points)
+        np.testing.assert_array_equal(hermite_normals(dual), normals)
 
 
 if __name__ == "__main__":

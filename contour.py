@@ -1,4 +1,4 @@
-"""Build the initial dual mesh from a sampled signed distance field."""
+"""Build and optionally refine a dual mesh from a sampled signed distance field."""
 
 import argparse
 from dataclasses import dataclass
@@ -362,6 +362,92 @@ def fit_vertices(dual, vertices, hermite_points, hermite_normals, points, values
     return fitted, iterations
 
 
+def update_hermite(dual, vertices, points, normals, origin, spacing, weight):
+    """Update each crossing from the PCA plane of its four incident vertices."""
+    quads = vertices[dual.quads]
+    centers = quads.mean(axis=1)
+    _, singular_values, basis = np.linalg.svd(quads - centers[:, None], full_matrices=False)
+    fitted = basis[:, -1]
+    axes = np.array([edge.axis for edge in dual.crossings])
+    rows = np.arange(len(axes))
+    outward = np.array([1 if edge.inside_at_start else -1 for edge in dual.crossings])
+    # Orient the PCA normal from the negative sample toward the positive sample.
+    orientation = fitted[rows, axes] * outward
+    fallback = np.einsum("ij,ij->i", fitted, normals)
+    fitted[np.where(orientation == 0, fallback, orientation) < 0] *= -1
+
+    # Tied smallest singular values do not define a unique plane.
+    valid = singular_values[:, 1] - singular_values[:, 2] > 1e-10 * singular_values[:, 0]
+    fitted[~valid] = normals[~valid]
+    grid_start = np.array([edge.start[edge.axis] for edge in dual.crossings])
+    start = origin[axes] + spacing * grid_start
+    projection = np.einsum("ij,ij->i", fitted, centers - points)
+    slope = fitted[rows, axes]
+    intersects = valid & (np.abs(slope) > 1e-6)
+    offset = np.divide(projection, slope, out=np.zeros_like(slope), where=intersects)
+    coordinate = points[rows, axes]
+    target = coordinate + offset
+    intersects &= (start <= target) & (target <= start + spacing)
+    updated_points = points.copy()
+    updated_points[rows, axes] += weight * np.where(intersects, offset, 0)
+    blended = (1 - weight) * normals + weight * fitted
+    return updated_points, blended / np.linalg.norm(blended, axis=1, keepdims=True)
+
+
+def triangle_area_vectors(vertices, triangles):
+    a, b, c = vertices[triangles].transpose(1, 0, 2)
+    return np.cross(b - a, c - a)
+
+
+def limit_vertex_steps(previous, fitted, triangles, initial_areas):
+    """Dampen moves where a triangle folds or nearly collapses."""
+    minimum_area = 0.1 * np.einsum("ij,ij->i", initial_areas, initial_areas)
+    # A degenerate initial face gives us no reference orientation.
+    active = minimum_area > 0
+    updated = fitted.copy()
+    for _ in range(12):
+        areas = triangle_area_vectors(updated, triangles)
+        projection = np.einsum("ij,ij->i", areas, initial_areas)
+        bad = active & (projection < minimum_area)
+        if not np.any(bad):
+            return updated
+        affected = np.unique(triangles[bad])
+        updated[affected] = 0.5 * (updated[affected] + previous[affected])
+    # Keep the last valid mesh if the neighboring moves cannot be reconciled.
+    return previous
+
+
+def refine_dual(dual, samples, origin, spacing, outer_iterations=100, update_weight=0.2):
+    """Run the fit-and-update loop while keeping the initializer's connectivity."""
+    if not isinstance(outer_iterations, (int, np.integer)) or outer_iterations < 0:
+        raise ValueError("Expected a non-negative outer iteration count.")
+    if not 0 <= update_weight <= 1:
+        raise ValueError("Expected an update weight between 0 and 1.")
+    if not dual.crossings or outer_iterations == 0:
+        return dual.vertices.copy()
+
+    samples = np.asarray(samples, dtype=float)
+    origin = np.asarray(origin, dtype=float)
+    axes = [np.linspace(start, start + spacing * (size - 1), size)
+            for start, size in zip(origin, samples.shape)]
+    grid_points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    points = np.array([edge.point for edge in dual.crossings])
+    normals = np.array([edge.normal for edge in dual.crossings])
+    vertices = dual.vertices
+    triangles = triangulate(dual.quads)
+    initial_areas = triangle_area_vectors(vertices, triangles)
+    for iteration in range(outer_iterations):
+        fitted, _ = fit_vertices(
+            dual, vertices, points, normals, grid_points, samples, origin, spacing,
+        )
+        vertices = limit_vertex_steps(vertices, fitted, triangles, initial_areas)
+        if iteration + 1 < outer_iterations and update_weight > 0:
+            points, normals = update_hermite(
+                dual, vertices, points, normals, origin, spacing, update_weight,
+            )
+    return vertices
+
+
 def count_escaped(dual, vertices, origin, spacing):
     """Count vertices outside their own cell, which refinement allows (Figure 15)."""
     low = origin + spacing * np.array(dual.cells)
@@ -413,9 +499,13 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("output"))
     parser.add_argument("--compare", action="store_true",
                         help="also export classic Dual Contouring and Marching Cubes")
+    parser.add_argument("--refine", type=int, default=0, metavar="PASSES",
+                        help="run PASSES outer iterations and export a refined OBJ")
     args = parser.parse_args()
     if args.resolution < 4:
         parser.error("--resolution must be at least 4")
+    if args.refine < 0:
+        parser.error("--refine must be non-negative")
     if args.compare:
         from skimage.measure import marching_cubes
 
@@ -438,6 +528,13 @@ def main():
         )
         report_mesh(args.output / f"{args.shape}-marching-cubes.obj", vertices + origin,
                     faces, args.shape)
+
+    if args.refine:
+        print(f"Refining for {args.refine} outer pass(es)...", flush=True)
+        vertices = refine_dual(dual, samples, origin, spacing, outer_iterations=args.refine)
+        report_mesh(args.output / f"{args.shape}-dual-refined.obj", vertices, triangles, args.shape)
+        print(f"  Vertices outside their original cells: "
+              f"{count_escaped(dual, vertices, origin, spacing)}")
 
 
 if __name__ == "__main__":
