@@ -4,20 +4,51 @@ CS 450 Group 14 project based on Carrera et al., [Dual Contouring of Signed Dist
 
 ## Run the project
 
-Use Python 3.10 or newer. These commands work from the repository root on macOS or Linux.
+Milestone 4 adds a desktop viewer for the exported OBJ meshes. Generate the meshes, then open up to four views side by side to inspect how the reconstruction methods differ.
+
+### Install dependencies
+
+Use Python 3.10 or newer and run these commands from the repository root on macOS or Linux.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python contour.py --shape sphere --resolution 32 --compare
-python contour.py --shape box --resolution 32 --compare
-python -m unittest
+python -m pip install -r requirements-viewer.txt
 ```
 
-On Windows PowerShell, create the environment with `py -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Run the same install, demo, and test commands afterward.
+On Windows PowerShell, create the environment with `py -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Then run the same install and demo commands. The reconstruction CLI only needs `requirements.txt`.
 
-Open the OBJ files in `output/` with the [mesh viewer](#milestone-4--pyvista-mesh-viewer), Blender, or MeshLab. Compare wireframes at the same resolution and view angle. Try 16, 32, and 64 cells per axis. The CLI prints vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. The centroid residual is a quick surface check and samples each triangle once. For a report comparing different triangulations, add a shared area-weighted sampling protocol.
+### Generate meshes and open the viewer
+
+```sh
+python contour.py --shape sphere --resolution 8 --refine 4 --compare
+python contour.py --shape box --resolution 8 --refine 4 --compare
+python viewer.py
+```
+
+These commands put four OBJ files per shape in `output/` for the initializer, refined mesh, classic Dual Contouring, and Marching Cubes. In the viewer, enable **Compare meshes** and click filenames to add or remove views. Drag to rotate, Shift-drag to pan, and scroll to zoom in each view. **Wireframe** and **Reset cameras** apply to all open views. Click **Refresh** after generating more files.
+
+### Change a run's settings
+
+| Option | Default | How to use it |
+| --- | --- | --- |
+| `--shape` | `sphere` | Use `sphere` for a smooth shape or `box` for a rotated shape with sharp edges. |
+| `--resolution` | `32` | Set the number of grid cells per axis, at least `4`. Start at `8` for a quick refinement run. Higher values sample more detail and take longer. |
+| `--refine` | `0` | Set how many refinement passes to run. A positive count adds a `<shape>-dual-refined.obj` export. |
+| `--compare` | Off | Add classic Dual Contouring and Marching Cubes exports using the same SDF samples. |
+| `--output` | `output/` | Set the folder for the OBJ files. Use a different folder for each experiment to keep reruns from replacing earlier exports with the same filenames. |
+
+For example, save a two-pass box run in its own folder and open it directly.
+
+```sh
+python contour.py --shape box --resolution 8 --refine 2 --compare --output output/box-r8-p2
+python viewer.py output/box-r8-p2
+```
+
+You can also switch folders inside the viewer with **Open folder**. Run `python contour.py --help` to list the CLI options or `python -m unittest` to run the reconstruction tests.
+
+The CLI reports vertex and triangle counts, edge incidence, and mean and maximum absolute analytic SDF at triangle centroids. For a report comparing different triangulations, use a shared area-weighted sampling protocol.
 
 ## Reconstruction pipeline
 
@@ -67,15 +98,4 @@ Both refined meshes had two faces per edge, and no triangles pointed inward on t
 
 ## Milestone 4 — PyVista mesh viewer
 
-The desktop viewer uses [PyVista](https://docs.pyvista.org/) and [PyVistaQt](https://github.com/pyvista/pyvistaqt). Install its optional dependencies in the same virtual environment you use for reconstruction.
-
-```sh
-python -m pip install -r requirements-viewer.txt
-python viewer.py
-```
-
-The window opens `output/` by default. Pass a different directory with `python viewer.py path/to/results`, or click **Open folder** in the window. Click **Refresh** after generating new OBJ files.
-
-Click any OBJ filename in the sidebar to display that mesh. Drag with the left mouse button to rotate, Shift-drag to pan, and scroll to zoom. Turn on **Compare meshes** and click additional filenames to display up to four OBJ files together. Click a selected filename again to close its view. Each view has its own camera. **Wireframe** and **Reset cameras** apply to all open views. The status bar shows the file name and mesh size or explains why a file could not be loaded.
-
-To try the viewer with all four methods, run the two milestone 3 commands before launching it. The reconstruction CLI only needs `requirements.txt`.
+The desktop viewer uses [PyVista](https://docs.pyvista.org/) and [PyVistaQt](https://github.com/pyvista/pyvistaqt) to load the reconstruction's OBJ exports. Each visible mesh has its own camera. The viewer shows the file name and mesh size or explains why a file could not be loaded. See [Run the project](#run-the-project) for installation, viewer controls, and example commands.
