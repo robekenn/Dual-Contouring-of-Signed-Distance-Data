@@ -394,6 +394,29 @@ def update_hermite(dual, vertices, points, normals, origin, spacing, weight):
     return updated_points, blended / np.linalg.norm(blended, axis=1, keepdims=True)
 
 
+def triangle_area_vectors(vertices, triangles):
+    a, b, c = vertices[triangles].transpose(1, 0, 2)
+    return np.cross(b - a, c - a)
+
+
+def limit_vertex_steps(previous, fitted, triangles, initial_areas):
+    """Dampen moves where a triangle folds or nearly collapses."""
+    minimum_area = 0.1 * np.einsum("ij,ij->i", initial_areas, initial_areas)
+    # A degenerate initial face gives us no reference orientation.
+    active = minimum_area > 0
+    updated = fitted.copy()
+    for _ in range(12):
+        areas = triangle_area_vectors(updated, triangles)
+        projection = np.einsum("ij,ij->i", areas, initial_areas)
+        bad = active & (projection < minimum_area)
+        if not np.any(bad):
+            return updated
+        affected = np.unique(triangles[bad])
+        updated[affected] = 0.5 * (updated[affected] + previous[affected])
+    # Keep the last valid mesh if the neighboring moves cannot be reconciled.
+    return previous
+
+
 def refine_dual(dual, samples, origin, spacing, outer_iterations=100, update_weight=0.2):
     """Run the fit-and-update loop while keeping the initializer's connectivity."""
     if not isinstance(outer_iterations, (int, np.integer)) or outer_iterations < 0:
@@ -411,10 +434,13 @@ def refine_dual(dual, samples, origin, spacing, outer_iterations=100, update_wei
     points = np.array([edge.point for edge in dual.crossings])
     normals = np.array([edge.normal for edge in dual.crossings])
     vertices = dual.vertices
+    triangles = triangulate(dual.quads)
+    initial_areas = triangle_area_vectors(vertices, triangles)
     for iteration in range(outer_iterations):
-        vertices, _ = fit_vertices(
+        fitted, _ = fit_vertices(
             dual, vertices, points, normals, grid_points, samples, origin, spacing,
         )
+        vertices = limit_vertex_steps(vertices, fitted, triangles, initial_areas)
         if iteration + 1 < outer_iterations and update_weight > 0:
             points, normals = update_hermite(
                 dual, vertices, points, normals, origin, spacing, update_weight,

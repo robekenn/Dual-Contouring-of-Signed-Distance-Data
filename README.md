@@ -38,7 +38,7 @@ The dual mesh is the initialization from Section 3.1. `initialize_dual` consumes
 
 ## Milestone 3 — Outer refinement and comparison
 
-The outer loop runs the local fit on the current mesh, then fits a PCA plane to the four dual vertices around each sign-changing grid edge. It updates the estimated edge crossing and normal before the next pass. This implementation follows the [Gpytoolbox reference update](https://github.com/sgsellan/gpytoolbox/blob/main/src/cpp/dual_contouring_of_signed_distance_data/hermite_update.cpp) by blending the previous and fitted normals with a weight of 0.2 and updating a crossing point only when the plane intersects its grid edge segment. If the fit has no unique plane, the crossing and normal stay unchanged. Dual vertices can move outside their original cells, and the export keeps the initializer's connectivity.
+The outer loop runs the local fit on the current mesh, then fits a PCA plane to the four dual vertices around each sign-changing grid edge. It updates the estimated edge crossing and normal before the next pass. This implementation follows the [Gpytoolbox reference update](https://github.com/sgsellan/gpytoolbox/blob/main/src/cpp/dual_contouring_of_signed_distance_data/hermite_update.cpp) by blending the previous and fitted normals with a weight of 0.2 and updating a crossing point only when the plane intersects its grid edge segment. If the fit has no unique plane, the crossing and normal stay unchanged. Dual vertices can move outside their original cells, and the export keeps the initializer's connectivity. As a safeguard against visible foldovers, each pass halves moves around triangles whose projected area falls below 10% of their initial area, measured along their initial normal. If these moves still conflict after 12 reductions, the pass keeps the previous mesh. This safeguard is an extension to the paper's refinement loop.
 
 ```sh
 python contour.py --shape sphere --resolution 8 --refine 4 --compare
@@ -60,10 +60,10 @@ The commands above gave these mean absolute SDF values at triangle centroids:
 
 | Shape | Initial | Refined | Classic Dual Contouring | Marching Cubes |
 | --- | ---: | ---: | ---: | ---: |
-| Sphere | 0.03883 | 0.00770 | 0.00263 | 0.02099 |
-| Rotated box | 0.02653 | 0.00580 | 0.01184 | 0.01545 |
+| Sphere | 0.03883 | 0.00752 | 0.00263 | 0.02099 |
+| Rotated box | 0.02653 | 0.00480 | 0.01184 | 0.01545 |
 
-Both refined meshes had two faces per edge, but some triangle normals pointed inward on each shape. Inspect the meshes as well as the centroid error when judging the result.
+Both refined meshes had two faces per edge, and no triangles pointed inward on these two runs. The classic Dual Contouring box still had four inward-facing triangles. Resolution 8 is a coarse smoke test, so even correctly oriented meshes show visible facets.
 
 ## Milestone 4 — PyVista mesh viewer (planned)
 
